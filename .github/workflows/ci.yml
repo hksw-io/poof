@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     name: Check
-    runs-on: macos-26
+    runs-on: macos-26-xlarge
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -30,7 +30,7 @@ jobs:
 
   platforms:
     name: Build ${{ matrix.platform }}
-    runs-on: macos-26
+    runs-on: macos-26-xlarge
     timeout-minutes: 10
     strategy:
       fail-fast: false
