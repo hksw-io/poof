@@ -21,21 +21,22 @@ later.
 - Choose optional variation once per playback and apply it coherently to every
   pose. An explicit seed must produce repeatable output. Do not add per-frame
   random generation, `hashValue` seeds, or mutable global state.
-- Generate breakup descriptors outside frame drawing. Keep glyph count capped
-  at 64 and use one `Canvas`, not one SwiftUI view per glyph.
+- Generate breakup descriptors outside frame drawing. Keep the authored glyph
+  count capped at 64 and use one `Canvas`, not one SwiftUI view per glyph.
 - Treat `fieldScale` as transparent overscan only. It must not change glyph
-  positions, dimensions, line widths, or shadow size. Keep the transition
-  reference dimension capped at 160 points unless measurements and tests
-  justify a change.
+  positions, dimensions, line widths, or shadow size. Keep the authored
+  art capped at 160 points.
+- Cover larger views with more puffs, not bigger or stretched ones. Past 160
+  points a puff grows only with the square root of the view, its outline stops
+  growing, and `PoofSmoke.artSide` bounds the number of puffs.
+- Prepare nothing for a view that merely carries the transition. A layout is
+  built when its pose is drawn and has to stay well under a frame.
 - Keep insertion quiet. The poof is a removal effect.
-- Progressive removal consumes the source where smoke reaches it rather than
-  hiding it behind opaque paint. Bites accumulate, so covered pixels carry
-  forward by construction and a bite is never given back. The source is gone
-  only once the dense pose covers its bounds.
-- Settle path booleans where they are built. `Path.subtracting` is lazy and
-  `applying` discards the cached solve, so a mask left unsettled re-runs the
-  boolean on the main thread every frame. Take erosion steps through `CGPath`
-  in the preparation task.
+- Progressive removal hides the source behind opaque smoke and drops it in one
+  frame, once the dense pose covers its bounds. The first cloud stays behind
+  the four that follow, so nothing it covered comes back.
+- Change only the source's opacity. A mask or a branch that appears with the
+  smoke gives the source a new identity, which rebuilds it and drops its state.
 - Preserve the accessibility paths: Reduce Motion draws no spatial poses;
   Reduce Transparency removes the blurred shadow; Increased Contrast uses
   stronger outlines and detail marks.
@@ -61,9 +62,9 @@ later.
 - `Sources/Poof/PoofStyle.swift`: public opt-in visual styles.
 - `Sources/Poof/PoofPalette.swift`: public fill palettes.
 - `Sources/Poof/PoofNoise.swift`: counter-based seeded noise shared by the
-  simulation and the erosion.
-- `Sources/Poof/PoofErosion.swift`: the cumulative bites progressive removal
-  takes out of the source, stepped along the painted poses.
+  simulation and the covering smoke.
+- `Sources/Poof/PoofSmoke.swift`: the smoke that covers a whole view, at any
+  size: its puffs, its clouds, and how each pose is drawn.
 - `Sources/Poof/PoofSimulation.swift`: pose selection, seeded breakup
   descriptors, and glyph variation.
 - `Sources/Poof/PoofEffect.swift`: vector paths, palette, and `Canvas`

@@ -240,6 +240,10 @@
           Image(systemName: "star.fill")
             .font(.system(size: 78, weight: .semibold))
             .foregroundStyle(.tint)
+        case .card:
+          RoundedRectangle(cornerRadius: 20)
+            .fill(.tint)
+          DemoSurfaceSymbol(systemName: "photo.fill", size: 72)
         }
       }
       .frame(width: surface.size.width, height: surface.size.height)
@@ -437,6 +441,7 @@
     case circle
     case capsule
     case star
+    case card
 
     var size: CGSize {
       switch self {
@@ -444,6 +449,8 @@
         CGSize(width: 88, height: 88)
       case .capsule:
         CGSize(width: 132, height: 48)
+      case .card:
+        CGSize(width: 220, height: 320)
       }
     }
 
@@ -457,6 +464,8 @@
         "Capsule"
       case .star:
         "Star"
+      case .card:
+        "Card"
       }
     }
   }

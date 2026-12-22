@@ -23,7 +23,8 @@ struct PoofLayoutTests {
       coversSource: true
     )
 
-    #expect(size.width == 4_080)
+    // Only as wide as the row and its margins, however far it stretches.
+    #expect((4_000...4_110).contains(size.width))
     #expect(size.height == 480)
   }
 
@@ -66,19 +67,14 @@ struct PoofLayoutTests {
     )
   }
 
-  @Test("Source-cover aspect follows the laid-out bounds")
-  func sourceCoverAspect() {
-    #expect(
-      PoofSourceCoverAspect(size: CGSize(width: 84, height: 84))
-        == .square
-    )
-    #expect(
-      PoofSourceCoverAspect(size: CGSize(width: 132, height: 48))
-        == .wide
-    )
-    #expect(
-      PoofSourceCoverAspect(size: CGSize(width: 48, height: 132))
-        == .tall
-    )
+  @Test("Smoke covers what a compact cloud would leave to blink out")
+  func smokeCoversLargeViews() {
+    let icon = CGSize(width: 84, height: 84)
+    let card = CGSize(width: 360, height: 560)
+
+    #expect(PoofLayout.coversSource(icon, contentRemoval: .progressive))
+    #expect(PoofLayout.coversSource(card, contentRemoval: .progressive))
+    #expect(!PoofLayout.coversSource(icon, contentRemoval: .immediate))
+    #expect(PoofLayout.coversSource(card, contentRemoval: .immediate))
   }
 }

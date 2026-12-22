@@ -5,7 +5,7 @@
 
   @Suite("Poof demo")
   struct PoofDemoTests {
-    @Test("Demo surfaces exercise equal and wide bounds")
+    @Test("Demo surfaces exercise equal, wide, and large bounds")
     func demoSurfaces() {
       #expect(
         DemoSurface.allCases == [
@@ -13,6 +13,7 @@
           .circle,
           .capsule,
           .star,
+          .card,
         ]
       )
       #expect(

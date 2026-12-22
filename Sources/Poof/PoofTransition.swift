@@ -5,7 +5,7 @@ public enum PoofContentRemoval: Hashable, Sendable {
   /// Hides the source as soon as the poof begins.
   case immediate
 
-  /// Keeps the source intact until dense smoke fully covers it.
+  /// Keeps the source in place until dense smoke fully covers it.
   case progressive
 }
 
@@ -133,11 +133,9 @@ private struct AdaptivePoofModifier: ViewModifier {
   @Environment(\.accessibilityReduceTransparency)
   private var reducesTransparency
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-  @State private var frameSet: PoofFrameSet? = nil
-  @State private var sourceSize: CGSize? = nil
-  @State private var erosion: PoofSourceErosion? = nil
-  @State private var preparedInput: PoofPreparationInput? = nil
-  @State private var playbackSeed: UInt64? = nil
+  // Chosen once per view, so a resize or a rebuild in the middle of a playback
+  // cannot turn it into a different poof.
+  @State private var playbackSeed = UInt64.random(in: 1...UInt64.max)
 
   let progress: Double
   let isRemoving: Bool
@@ -147,203 +145,72 @@ private struct AdaptivePoofModifier: ViewModifier {
   let palette: PoofPalette
 
   func body(content: Content) -> some View {
-    let coversSource =
-      contentRemoval == .progressive
-      && !reducesMotion
-    let input = PoofPlaybackInput(
-      style: style,
-      configuration: configuration,
-      coversSource: coversSource,
-      sourceCoverAspect:
-        coversSource
-        ? sourceSize.map(PoofSourceCoverAspect.init(size:))
-        : nil
-    )
-
     content.modifier(
       PoofProgressModifier(
         progress: progress,
+        style: style,
         contentRemoval: contentRemoval,
         configuration: configuration,
+        seed: configuration.seed ?? playbackSeed,
         palette: PoofResolvedPalette(
           contrast: colorSchemeContrast,
           palette: palette
         ),
         reducesMotion: reducesMotion,
         reducesTransparency: reducesTransparency,
-        isRemoving: isRemoving,
-        frameSet: frameSet,
-        erosion: erosion
+        isRemoving: isRemoving
       )
     )
-    .onChange(of: input, initial: true) { _, input in
-      // The uncovered layout is cheap, and PoofEffect and ImageRenderer need
-      // it before the first draw, so it stays synchronous.
-      guard !input.coversSource, needsFrameSet(for: input) else {
-        return
-      }
-
-      frameSet = makeFrameSet(for: input)
-    }
-    .task(
-      id: PoofPreparationInput(
-        playback: input,
-        sourceSize: sourceSize
-      )
-    ) {
-      // The covered layout solves for coverage over the laid-out bounds, and
-      // the erosion solves what the smoke eats out of them. Both run at
-      // appearance rather than at removal, because deferring them to the poof
-      // would stall its first frame, and both run off the main thread so a
-      // list of rows does not serialize on them.
-      let preparation = PoofPreparationInput(
-        playback: input,
-        sourceSize: sourceSize
-      )
-
-      guard
-        input.coversSource,
-        input.sourceCoverAspect != nil,
-        let size = sourceSize,
-        preparedInput != preparation
-      else {
-        return
-      }
-
-      let seed = resolvedPlaybackSeed(for: input.configuration)
-      playbackSeed = seed
-      preparedInput = preparation
-      let prepared = await Task.detached(priority: .userInitiated) {
-        let frameSet = PoofSimulation.makeFrameSet(
-          configuration: input.configuration,
-          style: input.style,
-          coversSource: input.coversSource,
-          sourceCoverAspect: input.sourceCoverAspect,
-          variationSeed: seed
-        )
-        // The erosion bites along the painted poses. Solving it here settles
-        // its path booleans on this thread rather than on the main one.
-        let erosion = PoofSourceErosion.stepped(
-          size: size,
-          frameSet: frameSet
-        )
-
-        return (frameSet, erosion)
-      }.value
-
-      guard !Task.isCancelled else {
-        return
-      }
-
-      frameSet = prepared.0
-      erosion = prepared.1
-    }
-    .onGeometryChange(for: CGSize.self) { proxy in
-      proxy.size
-    } action: { newSize in
-      sourceSize = newSize
-    }
-  }
-
-  private func needsFrameSet(for input: PoofPlaybackInput) -> Bool {
-    frameSet?.configuration != input.configuration
-      || frameSet?.style != input.style
-      || frameSet?.coversSource != input.coversSource
-      || frameSet?.sourceCoverAspect != input.sourceCoverAspect
-  }
-
-  private func makeFrameSet(
-    for input: PoofPlaybackInput
-  ) -> PoofFrameSet {
-    let seed = resolvedPlaybackSeed(for: input.configuration)
-    playbackSeed = seed
-
-    return PoofSimulation.makeFrameSet(
-      configuration: input.configuration,
-      style: input.style,
-      coversSource: input.coversSource,
-      sourceCoverAspect: input.sourceCoverAspect,
-      variationSeed: seed
-    )
-  }
-
-  private func resolvedPlaybackSeed(
-    for configuration: PoofConfiguration
-  ) -> UInt64 {
-    PoofPlaybackSeed.resolve(
-      configuration: configuration,
-      cached: playbackSeed
-    )
-  }
-}
-
-/// Everything a covered playback is prepared against.
-///
-/// The erosion is solved for exact bounds rather than an aspect class, so a
-/// resize inside one class still has to rebuild it.
-struct PoofPreparationInput: Equatable, Sendable {
-  let playback: PoofPlaybackInput
-  let sourceSize: CGSize?
-}
-
-enum PoofPlaybackSeed {
-  /// The seed one playback keeps for its whole life.
-  ///
-  /// A rebuild triggered by a resize must not re-roll the variation, or the
-  /// poof silently becomes a different poof between one frame and the next.
-  static func resolve(
-    configuration: PoofConfiguration,
-    cached: UInt64?,
-    randomSeed: () -> UInt64 = { UInt64.random(in: 1...UInt64.max) }
-  ) -> UInt64 {
-    configuration.seed ?? cached ?? randomSeed()
   }
 }
 
 @Animatable
-private struct PoofProgressModifier: ViewModifier {
+struct PoofProgressModifier: ViewModifier {
   var progress: Double
 
+  @AnimatableIgnored var style: PoofStyle
   @AnimatableIgnored var contentRemoval: PoofContentRemoval
   @AnimatableIgnored var configuration: PoofConfiguration
+  @AnimatableIgnored var seed: UInt64
   @AnimatableIgnored var palette: PoofResolvedPalette
   @AnimatableIgnored var reducesMotion: Bool
   @AnimatableIgnored var reducesTransparency: Bool
   @AnimatableIgnored var isRemoving: Bool
-  @AnimatableIgnored var frameSet: PoofFrameSet?
-  @AnimatableIgnored var erosion: PoofSourceErosion?
 
   func body(content: Content) -> some View {
     content
-      .modifier(
-        PoofContentRemovalModifier(
+      // Only the opacity changes, in every phase. A mask or a branch that
+      // appears with the smoke would give the source a new identity, which
+      // rebuilds it and drops its state on the poof's first frame.
+      .opacity(
+        PoofContentVisibility.opacity(
           progress: progress,
           contentRemoval: contentRemoval,
-          reducesMotion: reducesMotion,
-          frameSet: frameSet,
-          erosion: erosion
+          reducesMotion: reducesMotion
         )
       )
       .allowsHitTesting(!isRemoving)
       .accessibilityHidden(isRemoving)
       .overlay {
         GeometryReader { geometry in
-          let artSide = PoofLayout.artSide(for: geometry.size)
           let canvasSize = PoofLayout.canvasSize(
             for: geometry.size,
             fieldScale: configuration.fieldScale,
-            coversSource: contentRemoval == .progressive
+            coversSource: PoofLayout.coversSource(
+              geometry.size,
+              contentRemoval: contentRemoval
+            )
           )
 
-          PoofCanvas(
+          PoofRemovalCanvas(
             progress: PoofSimulation.drawnProgress(for: progress),
+            style: style,
+            contentRemoval: contentRemoval,
+            configuration: configuration,
+            seed: seed,
             palette: palette,
             reducesMotion: reducesMotion,
             reducesTransparency: reducesTransparency,
-            artScale: configuration.fieldScale,
-            frameSet: frameSet,
-            occludesSource: contentRemoval == .progressive,
-            referenceArtSide: artSide,
             sourceSize: geometry.size
           )
           .frame(width: canvasSize.width, height: canvasSize.height)
@@ -355,103 +222,6 @@ private struct PoofProgressModifier: ViewModifier {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
       }
-  }
-}
-
-struct PoofContentRemovalModifier: ViewModifier {
-  let progress: Double
-  let contentRemoval: PoofContentRemoval
-  let reducesMotion: Bool
-  let frameSet: PoofFrameSet?
-  var erosion: PoofSourceErosion? = nil
-
-  @ViewBuilder
-  func body(content: Content) -> some View {
-    let opacity = PoofContentVisibility.opacity(
-      progress: progress,
-      contentRemoval: contentRemoval,
-      reducesMotion: reducesMotion
-    )
-
-    if contentRemoval == .progressive,
-      PoofSourceRemoval.isActive(progress: progress)
-    {
-      let maskProgress = reducesMotion ? 0 : progress
-      let resolvedOpacity =
-        frameSet == nil && !reducesMotion
-        ? 1
-        : opacity
-
-      content
-        .mask {
-          PoofSourceMask(
-            progress: maskProgress,
-            erosion: frameSet == nil ? nil : erosion
-          )
-          .fill(.black)
-          .opacity(resolvedOpacity)
-          .transaction { transaction in
-            guard !reducesMotion else {
-              return
-            }
-
-            PoofSourceRemoval.snap(&transaction)
-          }
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-        }
-    } else if contentRemoval == .progressive {
-      // At rest the mask would clip the view to its layout rect for as long as
-      // it is on screen, taking shadows, glows, and any overflow with it.
-      // SwiftUI evaluates a transition's body in the identity phase, so this
-      // is every view that merely carries the transition.
-      content
-    } else {
-      content
-        .opacity(opacity)
-    }
-  }
-}
-
-struct PoofSourceMask: Shape {
-  let progress: Double
-  let erosion: PoofSourceErosion?
-
-  func path(in rect: CGRect) -> Path {
-    guard progress.isNaN == false, progress > 0 else {
-      return Path(rect)
-    }
-
-    guard progress < 1, progress != .infinity else {
-      return Path()
-    }
-
-    guard let erosion else {
-      // Keep the source present if the precomputed playback is not ready yet.
-      return Path(rect)
-    }
-
-    return erosion.path(for: progress, in: rect)
-  }
-}
-
-enum PoofSourceRemoval {
-  static func snap(_ transaction: inout Transaction) {
-    transaction.animation = nil
-    transaction.disablesAnimations = true
-  }
-
-  /// Whether a removal is under way at this progress.
-  ///
-  /// Every non-removal transition phase reports zero, so this is what
-  /// separates a view that is disappearing from one that merely carries the
-  /// transition.
-  static func isActive(progress: Double) -> Bool {
-    guard !progress.isNaN, progress != -.infinity else {
-      return false
-    }
-
-    return progress > 0
   }
 }
 
@@ -478,15 +248,36 @@ enum PoofContentVisibility {
     case .immediate:
       return progress > 0 ? 0 : 1
     case .progressive:
-      // Spatial removal belongs to PoofSourceMask. Keeping the source opaque
-      // avoids a whole-surface fade where smoke has not reached.
-      return progress < 1 ? 1 : 0
+      // The source stays whole until the dense pose, which covers its bounds.
+      // It then goes in one frame, beneath smoke that hides the change.
+      if progress <= 0 {
+        return 1
+      }
+
+      guard let pose = PoofSimulation.pose(for: progress) else {
+        return 0
+      }
+
+      return pose.rawValue < PoofPose.puffs.rawValue ? 1 : 0
     }
   }
 }
 
 enum PoofLayout {
-  private static let sourceCoverMarginRatio = 0.25
+  /// Room for the puffs that reach past the source, and for their shadow.
+  private static let smokeMarginRatio = 0.32
+
+  /// Whether the smoke covers the whole view.
+  ///
+  /// The compact cloud that replaces a view removed at once stops growing at
+  /// 160 points, and would leave the rest of a larger view to blink out.
+  static func coversSource(
+    _ size: CGSize,
+    contentRemoval: PoofContentRemoval
+  ) -> Bool {
+    contentRemoval == .progressive
+      || size.width * size.height > 160 * 160
+  }
 
   static func artSide(for size: CGSize) -> CGFloat {
     let width = size.width.isFinite ? max(size.width, 0) : 0
@@ -515,7 +306,7 @@ enum PoofLayout {
 
     let width = size.width.isFinite ? max(size.width, 0) : 0
     let height = size.height.isFinite ? max(size.height, 0) : 0
-    let margin = artSide(for: size) * sourceCoverMarginRatio
+    let margin = PoofSmoke.artSide(for: size) * smokeMarginRatio
 
     return CGSize(
       width: max(fieldSide, width + margin * 2),

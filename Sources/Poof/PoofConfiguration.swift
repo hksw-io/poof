@@ -7,8 +7,10 @@ public struct PoofConfiguration: Hashable, Sendable {
 
   /// The number of glyphs in the dense breakup pose.
   ///
-  /// Later poses retain proportionally fewer glyphs. The initializer clamps
-  /// values outside `12...64` to keep drawing work bounded.
+  /// Later poses retain proportionally fewer glyphs. Smoke that covers a whole
+  /// view takes its dense puffs from the size of the view instead, and this
+  /// value sets how thick its later poses are. The initializer clamps values
+  /// outside `12...64` to keep drawing work bounded.
   public let particleCount: Int
 
   /// How widely breakup glyphs are distributed.

@@ -48,8 +48,7 @@ public struct PoofEffect: View {
       ),
       reducesMotion: reducesMotion,
       reducesTransparency: reducesTransparency,
-      artScale: 1,
-      occludesSource: false
+      artScale: 1
     )
   }
 }
@@ -123,8 +122,7 @@ struct PoofEmission: Identifiable, Sendable {
     self.palette = palette
     frameSet = PoofPlayback.makeFrameSet(
       for: configuration,
-      style: style,
-      coversSource: false
+      style: style
     )
   }
 }
@@ -233,8 +231,7 @@ private struct PoofEmissionArtwork: View {
       reducesMotion: reducesMotion,
       reducesTransparency: reducesTransparency,
       artScale: emission.configuration.fieldScale,
-      frameSet: emission.frameSet,
-      occludesSource: false
+      frameSet: emission.frameSet
     )
     .frame(width: canvasSize.width, height: canvasSize.height)
     .position(emission.location)
@@ -251,30 +248,23 @@ struct PoofPlayback: View {
   let reducesMotion: Bool
   let reducesTransparency: Bool
   let artScale: Double
-  let occludesSource: Bool
 
   var body: some View {
-    let input = PoofPlaybackInput(
-      style: style,
-      configuration: configuration,
-      coversSource: occludesSource,
-      sourceCoverAspect: nil
-    )
-
     PoofCanvas(
       progress: progress,
       palette: palette,
       reducesMotion: reducesMotion,
       reducesTransparency: reducesTransparency,
       artScale: artScale,
-      frameSet: frameSet,
-      occludesSource: occludesSource
+      frameSet: frameSet
     )
-    .onChange(of: input, initial: true) { _, input in
+    .onChange(
+      of: PoofPlaybackInput(style: style, configuration: configuration),
+      initial: true
+    ) { _, input in
       guard
         frameSet?.configuration != input.configuration
           || frameSet?.style != input.style
-          || frameSet?.coversSource != input.coversSource
       else {
         return
       }
@@ -283,9 +273,7 @@ struct PoofPlayback: View {
       // the Canvas never generates random values while drawing.
       frameSet = Self.makeFrameSet(
         for: input.configuration,
-        style: input.style,
-        coversSource: input.coversSource,
-        sourceCoverAspect: input.sourceCoverAspect
+        style: input.style
       )
     }
   }
@@ -293,8 +281,6 @@ struct PoofPlayback: View {
   static func makeFrameSet(
     for configuration: PoofConfiguration,
     style: PoofStyle = .classic,
-    coversSource: Bool = false,
-    sourceCoverAspect: PoofSourceCoverAspect? = nil,
     randomSeed: () -> UInt64 = {
       UInt64.random(in: 1...UInt64.max)
     }
@@ -302,19 +288,15 @@ struct PoofPlayback: View {
     PoofSimulation.makeFrameSet(
       configuration: configuration,
       style: style,
-      coversSource: coversSource,
-      sourceCoverAspect: sourceCoverAspect,
       variationSeed: configuration.seed
         ?? randomSeed()
     )
   }
 }
 
-struct PoofPlaybackInput: Equatable, Sendable {
+private struct PoofPlaybackInput: Equatable {
   let style: PoofStyle
   let configuration: PoofConfiguration
-  let coversSource: Bool
-  let sourceCoverAspect: PoofSourceCoverAspect?
 }
 
 @Animatable
@@ -326,31 +308,9 @@ struct PoofCanvas: View {
   @AnimatableIgnored var reducesTransparency: Bool
   @AnimatableIgnored var artScale: Double
   @AnimatableIgnored var frameSet: PoofFrameSet?
-  @AnimatableIgnored var occludesSource: Bool
-  @AnimatableIgnored var referenceArtSide: Double? = nil
-  @AnimatableIgnored var sourceSize: CGSize? = nil
 
   var body: some View {
     let pose = PoofSimulation.pose(for: progress)
-    // Progressive playback hands the breakup poses on at the scale the cover
-    // reached, resolved before Canvas drawing so its callback only turns
-    // bounded, deterministic descriptors into paths.
-    let progressiveBreakupBlends: [PoofGlyphBlend]? =
-      if occludesSource,
-        let pose,
-        let frameSet,
-        let sourceSize,
-        let referenceArtSide
-      {
-        PoofArtwork.progressiveBreakupBlends(
-          for: pose,
-          in: CGRect(origin: .zero, size: sourceSize),
-          artSide: referenceArtSide,
-          frameSet: frameSet
-        )
-      } else {
-        nil
-      }
 
     Canvas(
       opaque: false,
@@ -361,12 +321,9 @@ struct PoofCanvas: View {
         !reducesMotion,
         size.width > 0,
         size.height > 0,
-        let frameSet
+        let frameSet,
+        let pose
       else {
-        return
-      }
-
-      guard pose != nil else {
         return
       }
 
@@ -374,235 +331,50 @@ struct PoofCanvas: View {
         artScale.isFinite
         ? max(artScale, 1)
         : 1
-      let artSide =
-        referenceArtSide
-        ?? min(size.width, size.height) / scale
+      let artSide = min(size.width, size.height) / scale
       let center = CGPoint(x: size.width / 2, y: size.height / 2)
-      let outlineWidth = max(0.5, artSide * 0.014)
-      let detailWidth = max(0.4, artSide * 0.011)
-      let detailStrokeStyle = StrokeStyle(
-        lineWidth: detailWidth,
-        lineCap: .round,
-        lineJoin: .round
-      )
-      let sourceRect = sourceSize.map { sourceSize in
-        CGRect(
-          x: center.x - sourceSize.width / 2,
-          y: center.y - sourceSize.height / 2,
-          width: sourceSize.width,
-          height: sourceSize.height
-        )
-      }
-      let coverOutlineWidth = max(0.4, outlineWidth * 0.72)
-      let coverFillStrokeWidth =
-        PoofArtwork.sourceCoverFillStrokeWidth(
-          artSide: artSide
-        )
-      let glyphBlends: [PoofGlyphBlend] =
-        if let progressiveBreakupBlends {
-          progressiveBreakupBlends
-        } else if let pose {
-          PoofArtwork.renderedGlyphBlends(
-            for: pose,
-            occludesSource: occludesSource,
-            frameSet: frameSet
-          )
-        } else {
-          []
-        }
-      let clusterDetailWeight =
-        if !occludesSource, pose == .clusters {
-          1.0
-        } else {
-          0.0
-        }
-      let cloudDetailWeight =
-        if !occludesSource, pose == .cloud {
-          1.0
-        } else {
-          0.0
-        }
-      var shadowContext = context
+      let detailStyle = PoofArtwork.detailStyle(artSide: artSide)
+      let glyphs = frameSet.glyphs(for: pose)
 
-      if occludesSource,
-        let pose,
-        pose == .cloud || pose == .clusters || pose == .puffs,
-        let sourceRect
-      {
-        let elements =
-          PoofArtwork.sourceCoverElements(
-            for: pose,
-            in: sourceRect,
-            frameSet: frameSet
-          )
-          .sorted {
-            $0.drawPriority > $1.drawPriority
-          }
-        for element in elements {
-          let fill = palette.fill(
-            for: element.tone,
-            index: element.paletteIndex
-          )
-
-          context.fill(
-            element.path,
-            with: .color(fill)
-          )
-          // Fill beneath the outline's antialiased edge so source color
-          // cannot tint the final fringe.
-          context.stroke(
-            element.path,
-            with: .color(fill),
-            lineWidth: coverFillStrokeWidth * element.scale
-          )
-          context.stroke(
-            element.path,
-            with: .color(palette.outline),
-            lineWidth: coverOutlineWidth
-          )
-        }
-      }
-
-      if !reducesTransparency {
-        shadowContext.translateBy(
-          x: 0,
-          y: artSide * PoofArtwork.shadowOffsetRatio
-        )
-        shadowContext.addFilter(
-          .blur(
-            radius: max(0.35, artSide * PoofArtwork.shadowBlurRatio)
-          )
-        )
-      }
-
-      for (index, blend) in glyphBlends.enumerated() {
-        let glyph = blend.glyph
-        let glyphScale = blend.scale
-        let scaledDetailStrokeStyle = StrokeStyle(
-          lineWidth: detailWidth * glyphScale,
-          lineCap: .round,
-          lineJoin: .round
-        )
-        let scaledShadowStrokeStyle = StrokeStyle(
-          lineWidth: outlineWidth * 2.15 * glyphScale,
-          lineCap: .round,
-          lineJoin: .round
-        )
-        let scaledOuterStrokeStyle = StrokeStyle(
-          lineWidth: outlineWidth * 1.65 * glyphScale,
-          lineCap: .round,
-          lineJoin: .round
-        )
-        let scaledInnerStrokeStyle = StrokeStyle(
-          lineWidth: outlineWidth * 0.72 * glyphScale,
-          lineCap: .round,
-          lineJoin: .round
-        )
-        let opacity =
-          if reducesTransparency {
-            max(glyph.opacity, 0.88)
-          } else {
-            glyph.opacity
-          }
-        let path = PoofArtwork.contourPath(
-          for: glyph,
+      for (index, glyph) in glyphs.enumerated() {
+        PoofArtwork.draw(
+          glyph,
+          at: index,
           center: center,
-          artSide: artSide
+          artSide: artSide,
+          palette: palette,
+          reducesTransparency: reducesTransparency,
+          in: context
         )
-        let fill = palette.fill(for: blend)
 
-        if !reducesTransparency {
-          var glyphShadowContext = shadowContext
-          glyphShadowContext.opacity = opacity
-
-          if glyphShadowContext.opacity > 0,
-            glyph.paint == .doubleStroke
-          {
-            glyphShadowContext.stroke(
-              path,
-              with: .color(palette.shadow),
-              style: scaledShadowStrokeStyle
-            )
-          } else if glyphShadowContext.opacity > 0 {
-            glyphShadowContext.fill(
-              path,
-              with: .color(palette.shadow)
-            )
-          }
-        }
-
-        var glyphContext = context
-        glyphContext.opacity = opacity
-        switch glyph.paint {
-        case .fillAndOutline, .fillOutlineAndInset:
-          glyphContext.fill(
-            path,
-            with: .color(fill)
-          )
-          glyphContext.stroke(
-            path,
-            with: .color(palette.outline),
-            lineWidth: outlineWidth * glyphScale
-          )
-
-          if glyph.paint == .fillOutlineAndInset {
-            glyphContext.stroke(
-              PoofArtwork.contourPath(
-                for: glyph,
-                center: center,
-                artSide: artSide,
-                scale: 0.46
-              ),
-              with: .color(palette.detail),
-              style: scaledDetailStrokeStyle
-            )
-          }
-        case .doubleStroke:
-          glyphContext.stroke(
-            path,
-            with: .color(palette.outline),
-            style: scaledOuterStrokeStyle
-          )
-          glyphContext.stroke(
-            path,
-            with: .color(fill),
-            style: scaledInnerStrokeStyle
-          )
-        }
-
-        if clusterDetailWeight > 0 {
-          glyphContext.opacity = opacity * clusterDetailWeight
-          glyphContext.stroke(
+        if pose == .clusters {
+          context.stroke(
             PoofArtwork.curlDetailPath(
               for: glyph,
               center: center,
               artSide: artSide
             ),
             with: .color(palette.detail),
-            style: scaledDetailStrokeStyle
+            style: detailStyle
           )
         }
+      }
 
-        if cloudDetailWeight > 0,
-          index == glyphBlends.count - 1
-        {
-          var detailContext = context
-          detailContext.opacity = opacity * cloudDetailWeight
-          detailContext.stroke(
-            PoofArtwork.transformedPath(
-              contour: .curl,
-              center: CGPoint(
-                x: center.x,
-                y: center.y - artSide * 0.035
-              ),
-              width: artSide * 0.52,
-              height: artSide * 0.74,
-              rotation: 0
+      if pose == .cloud {
+        context.stroke(
+          PoofArtwork.transformedPath(
+            contour: .curl,
+            center: CGPoint(
+              x: center.x,
+              y: center.y - artSide * 0.035
             ),
-            with: .color(palette.detail),
-            style: detailStrokeStyle
-          )
-        }
+            width: artSide * 0.52,
+            height: artSide * 0.74,
+            rotation: 0
+          ),
+          with: .color(palette.detail),
+          style: detailStyle
+        )
       }
     }
     .allowsHitTesting(false)
@@ -611,33 +383,6 @@ struct PoofCanvas: View {
 }
 
 enum PoofArtwork {
-  struct SourceCoverElement {
-    let path: Path
-    let center: CGPoint
-    let scale: Double
-    let drawPriority: Double
-    let tone: PoofTone
-    let paletteIndex: Int
-  }
-
-  private struct SourceCoverGeometry {
-    let path: Path
-    let center: CGPoint
-  }
-
-  static let maximumRenderedElementCount = 64
-  // A stable lineage grows from a compact root cloud into the base branches.
-  // Repair and fringe puffs begin as small buds, then fill out in the final.
-  static let sourceCoverCloudGrowth = 1.00
-  static let sourceCoverCloudReach = 0.38
-  static let sourceCoverClusterRootReach = 0.64
-  static let sourceCoverClusterRootGrowth = 1.00
-  static let sourceCoverClusterChildGrowth = 0.95
-  static let sourceCoverClusterRepairGrowth = 0.80
-  static let sourceCoverClusterFringeGrowth = 0.80
-  static let sourceCoverBranchGrowth = 0.70
-  static let sourceCoverMaximumOverhangRatio = 0.22
-
   /// The originals put their shadow about 0.043 of the tile below the body,
   /// fading over roughly 0.05 more. That extent does not fit here. The
   /// original artwork runs off its own 128-point tile, while this one stays
@@ -659,458 +404,91 @@ enum PoofArtwork {
   static let inkOverreach =
     shadowOffsetRatio + shadowBlurRatio * 2.4 + 0.014
 
-  static func sourceCoverFillStrokeWidth(
-    artSide: Double
-  ) -> Double {
-    let outlineWidth = max(0.5, artSide * 0.014)
-    let coverOutlineWidth = max(0.4, outlineWidth * 0.72)
-    // A wider opaque underpaint closes source-edge seams; the dark contour is
-    // drawn immediately afterward to keep neighboring puffs legible. This
-    // width is also what makes the dense pose provably tile the source, which
-    // is what lets the erosion retire it outright. Narrowing it breaks that
-    // proof: coverage already fails at 4.0.
-    return coverOutlineWidth * 4.5
+  /// The side ink is sized against. Lines and shadows stop growing with the
+  /// art where the authored poses do.
+  private static func inkSide(_ artSide: Double) -> Double {
+    min(artSide, 160)
   }
 
-  /// How far the breakup poses must be stretched to leave off where the
-  /// progressive cover ended.
-  struct ProgressiveBreakupScale: Equatable, Sendable {
-    static let identity = ProgressiveBreakupScale(
-      positionX: 1,
-      positionY: 1,
-      size: 1
+  static func detailStyle(artSide: Double) -> StrokeStyle {
+    StrokeStyle(
+      lineWidth: max(0.4, inkSide(artSide) * 0.011),
+      lineCap: .round,
+      lineJoin: .round
     )
-
-    let positionX: Double
-    let positionY: Double
-    let size: Double
   }
 
-  /// Bridges the progressive cover's source space to the authored art space.
-  ///
-  /// The cover is a similarity map onto the laid-out bounds, while the breakup
-  /// poses are drawn against `artSide`, which is clamped to 42...160. Without a
-  /// bridge the smoke jumps between the two at the third pose swap, and the
-  /// jump grows without bound once the source passes the clamp.
-  ///
-  /// Positions scale per axis so a wide row keeps a wide dispersal, while size
-  /// follows the tighter axis so a long thin source keeps normally
-  /// proportioned puffs instead of one stretched blob.
-  static func progressiveBreakupScale(
-    in rect: CGRect,
+  /// Draws one glyph: its shadow, its fill, and its outline.
+  static func draw(
+    _ glyph: PoofGlyph,
+    at index: Int,
+    center: CGPoint,
     artSide: Double,
-    frameSet: PoofFrameSet
-  ) -> ProgressiveBreakupScale {
-    let coverGlyphs = sourceCoverGlyphs(
-      for: .puffs,
-      in: rect,
-      artSide: artSide,
-      frameSet: frameSet
-    )
-    let authoredGlyphs = frameSet.glyphs(for: .puffs)
+    palette: PoofResolvedPalette,
+    reducesTransparency: Bool,
+    in context: GraphicsContext
+  ) {
+    let ink = inkSide(artSide)
+    let outlineWidth = max(0.5, ink * 0.014)
+    let path = contourPath(for: glyph, center: center, artSide: artSide)
+    let fill = palette.fill(for: glyph.tone, index: index)
+    var context = context
+    context.opacity =
+      reducesTransparency ? max(glyph.opacity, 0.88) : glyph.opacity
 
-    guard
-      !coverGlyphs.isEmpty,
-      !authoredGlyphs.isEmpty
-    else {
-      return .identity
+    func stroke(_ width: Double) -> StrokeStyle {
+      StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
     }
 
-    let cover = normalizedExtent(of: coverGlyphs)
-    let authored = normalizedExtent(of: authoredGlyphs)
+    if !reducesTransparency {
+      var shadow = context
+      shadow.translateBy(x: 0, y: ink * shadowOffsetRatio)
+      shadow.addFilter(.blur(radius: max(0.35, ink * shadowBlurRatio)))
 
-    guard
-      authored.x > 0,
-      authored.y > 0,
-      cover.x.isFinite,
-      cover.y.isFinite
-    else {
-      return .identity
+      if glyph.paint == .doubleStroke {
+        shadow.stroke(
+          path,
+          with: .color(palette.shadow),
+          style: stroke(outlineWidth * 2.15)
+        )
+      } else {
+        shadow.fill(path, with: .color(palette.shadow))
+      }
     }
 
-    let positionX = min(max(cover.x / authored.x, 0.25), 64)
-    let positionY = min(max(cover.y / authored.y, 0.25), 64)
+    switch glyph.paint {
+    case .fillAndOutline, .fillOutlineAndInset:
+      context.fill(path, with: .color(fill))
+      context.stroke(
+        path,
+        with: .color(palette.outline),
+        lineWidth: outlineWidth
+      )
 
-    return ProgressiveBreakupScale(
-      positionX: positionX,
-      positionY: positionY,
-      size: min(max(min(positionX, positionY), 0.5), 4)
-    )
-  }
-
-  private static func normalizedExtent(
-    of glyphs: [PoofGlyph]
-  ) -> (x: Double, y: Double) {
-    var x = 0.0
-    var y = 0.0
-
-    for glyph in glyphs {
-      x = max(x, abs(glyph.x) + glyph.width / 2)
-      y = max(y, abs(glyph.y) + glyph.height / 2)
-    }
-
-    return (x, y)
-  }
-
-  /// The breakup blends for progressive playback, carried on from the scale
-  /// the cover reached. One scale serves both breakup poses so the authored
-  /// contraction between them survives untouched.
-  static func progressiveBreakupBlends(
-    for pose: PoofPose,
-    in rect: CGRect,
-    artSide: Double,
-    frameSet: PoofFrameSet
-  ) -> [PoofGlyphBlend] {
-    switch pose {
-    case .cloud, .clusters, .puffs:
-      return []
-    case .wisps, .ringlets:
-      break
-    }
-
-    let scale = progressiveBreakupScale(
-      in: rect,
-      artSide: artSide,
-      frameSet: frameSet
-    )
-
-    return frameSet.glyphs(for: pose)
-      .prefix(maximumRenderedElementCount)
-      .enumerated()
-      .map { index, glyph in
-        PoofGlyphBlend(
-          glyph: PoofGlyph(
-            x: glyph.x * scale.positionX,
-            y: glyph.y * scale.positionY,
-            width: glyph.width * scale.size,
-            height: glyph.height * scale.size,
-            opacity: glyph.opacity,
-            contour: glyph.contour,
-            paint: glyph.paint,
-            rotation: glyph.rotation,
-            tone: glyph.tone
+      if glyph.paint == .fillOutlineAndInset {
+        context.stroke(
+          contourPath(
+            for: glyph,
+            center: center,
+            artSide: artSide,
+            scale: 0.46
           ),
-          scale: 1,
-          paletteIndex: index
+          with: .color(palette.detail),
+          style: detailStyle(artSide: artSide)
         )
       }
-  }
-
-  static func renderedGlyphs(
-    for pose: PoofPose,
-    occludesSource: Bool,
-    frameSet: PoofFrameSet
-  ) -> [PoofGlyph] {
-    let poseGlyphs = frameSet.glyphs(for: pose)
-
-    guard occludesSource else {
-      return Array(
-        poseGlyphs.prefix(maximumRenderedElementCount)
+    case .doubleStroke:
+      context.stroke(
+        path,
+        with: .color(palette.outline),
+        style: stroke(outlineWidth * 1.65)
+      )
+      context.stroke(
+        path,
+        with: .color(fill),
+        style: stroke(outlineWidth * 0.72)
       )
     }
-
-    switch pose {
-    case .cloud, .clusters, .puffs:
-      // The progressive cover is the artwork for its first three poses. Its
-      // persistent small puffs would otherwise compete with the legacy layer's
-      // intentionally different cloud, cluster, and dense compositions.
-      return []
-    case .wisps, .ringlets:
-      return Array(
-        poseGlyphs.prefix(maximumRenderedElementCount)
-      )
-    }
-  }
-
-  static func renderedGlyphBlends(
-    for pose: PoofPose,
-    occludesSource: Bool,
-    frameSet: PoofFrameSet
-  ) -> [PoofGlyphBlend] {
-    renderedGlyphs(
-      for: pose,
-      occludesSource: occludesSource,
-      frameSet: frameSet
-    ).enumerated().map {
-      PoofGlyphBlend(
-        glyph: $0.element,
-        scale: 1,
-        paletteIndex: $0.offset
-      )
-    }
-  }
-
-  static func sourceCoverElements(
-    for pose: PoofPose,
-    in rect: CGRect,
-    frameSet: PoofFrameSet
-  ) -> [SourceCoverElement] {
-    guard pose == .cloud || pose == .clusters || pose == .puffs else {
-      return []
-    }
-
-    let aspect = PoofSourceCoverAspect(size: rect.size)
-    let allGlyphs = frameSet.sourceCoverGlyphs(for: aspect)
-    let visibleCount =
-      switch pose {
-      case .cloud:
-        PoofSourceCoverLayout.cloudGlyphCount
-      case .clusters:
-        PoofSourceCoverLayout.openingGlyphCount
-      case .puffs:
-        PoofSourceCoverLayout.glyphCount
-      case .wisps, .ringlets:
-        0
-      }
-    let glyphs = Array(allGlyphs.prefix(visibleCount))
-    let finalGeometry = allGlyphs.map { glyph in
-      boundedSourceCoverGeometry(
-        for: glyph,
-        in: rect
-      )
-    }
-
-    if pose == .puffs {
-      return zip(glyphs, finalGeometry.prefix(visibleCount)).map {
-        glyph,
-        geometry in
-        SourceCoverElement(
-          path: geometry.path,
-          center: geometry.center,
-          scale: 1,
-          drawPriority: glyph.width * glyph.height,
-          tone: glyph.tone,
-          paletteIndex: glyph.paletteIndex
-        )
-      }
-    }
-
-    let centers: [CGPoint] =
-      pose == .cloud
-      ? finalGeometry.prefix(visibleCount).map {
-        CGPoint(
-          x: rect.midX + ($0.center.x - rect.midX) * sourceCoverCloudReach,
-          y: rect.midY + ($0.center.y - rect.midY) * sourceCoverCloudReach
-        )
-      }
-      : sourceCoverCenters(
-        glyphs: glyphs,
-        finalCenters: finalGeometry.map(\.center),
-        rect: rect,
-        rootReach: sourceCoverClusterRootReach,
-        branchGrowth: sourceCoverBranchGrowth
-      )
-
-    return glyphs.enumerated().map { index, glyph in
-      let center = centers[index]
-      let growth =
-        pose == .cloud
-        ? sourceCoverCloudGrowth
-        : sourceCoverClusterGrowth(at: index)
-
-      return SourceCoverElement(
-        path: transformedPath(
-          contour: glyph.contour,
-          center: center,
-          width: rect.width * glyph.width * growth,
-          height: rect.height * glyph.height * growth,
-          rotation: glyph.rotation
-        ),
-        center: center,
-        scale: growth,
-        drawPriority: glyph.width * glyph.height,
-        tone: glyph.tone,
-        paletteIndex: glyph.paletteIndex
-      )
-    }
-  }
-
-  private static func sourceCoverGlyphs(
-    for pose: PoofPose,
-    in rect: CGRect,
-    artSide: Double,
-    frameSet: PoofFrameSet
-  ) -> [PoofGlyph] {
-    let aspect = PoofSourceCoverAspect(size: rect.size)
-    let allGlyphs = frameSet.sourceCoverGlyphs(for: aspect)
-    let visibleCount =
-      switch pose {
-      case .cloud:
-        PoofSourceCoverLayout.cloudGlyphCount
-      case .clusters:
-        PoofSourceCoverLayout.openingGlyphCount
-      case .puffs:
-        PoofSourceCoverLayout.glyphCount
-      case .wisps, .ringlets:
-        0
-      }
-    let glyphs = Array(allGlyphs.prefix(visibleCount))
-    let finalCenters = allGlyphs.map {
-      CGPoint(
-        x: rect.midX + rect.width * $0.x,
-        y: rect.midY + rect.height * $0.y
-      )
-    }
-    let centers: [CGPoint] =
-      switch pose {
-      case .cloud:
-        finalCenters.prefix(visibleCount).map {
-          CGPoint(
-            x: rect.midX + ($0.x - rect.midX) * sourceCoverCloudReach,
-            y: rect.midY + ($0.y - rect.midY) * sourceCoverCloudReach
-          )
-        }
-      case .clusters:
-        sourceCoverCenters(
-          glyphs: glyphs,
-          finalCenters: finalCenters,
-          rect: rect,
-          rootReach: sourceCoverClusterRootReach,
-          branchGrowth: sourceCoverBranchGrowth
-        )
-      case .puffs:
-        Array(finalCenters.prefix(visibleCount))
-      case .wisps, .ringlets:
-        []
-      }
-
-    return glyphs.enumerated().map { index, glyph in
-      let growth =
-        switch pose {
-        case .cloud:
-          sourceCoverCloudGrowth
-        case .clusters:
-          sourceCoverClusterGrowth(at: index)
-        case .puffs:
-          1.0
-        case .wisps, .ringlets:
-          0.0
-        }
-
-      return PoofGlyph(
-        x: (centers[index].x - rect.midX) / artSide,
-        y: (centers[index].y - rect.midY) / artSide,
-        width: rect.width * glyph.width * growth / artSide,
-        height: rect.height * glyph.height * growth / artSide,
-        contour: glyph.contour,
-        rotation: glyph.rotation,
-        tone: glyph.tone
-      )
-    }
-  }
-
-  private static func sourceCoverCenters(
-    glyphs: [PoofSourceCoverGlyph],
-    finalCenters: [CGPoint],
-    rect: CGRect,
-    rootReach: Double,
-    branchGrowth: Double
-  ) -> [CGPoint] {
-    var centers: [CGPoint] = []
-    centers.reserveCapacity(glyphs.count)
-
-    for (index, glyph) in glyphs.enumerated() {
-      let finalCenter = finalCenters[index]
-
-      guard let parentIndex = glyph.lineageParentIndex else {
-        centers.append(
-          CGPoint(
-            x:
-              rect.midX
-              + (finalCenter.x - rect.midX) * rootReach,
-            y:
-              rect.midY
-              + (finalCenter.y - rect.midY) * rootReach
-          )
-        )
-        continue
-      }
-
-      let parentCenter = centers[parentIndex]
-      // Each bud advances from its visible parent toward its own destination,
-      // preserving the branch across the hard pose swap.
-      centers.append(
-        CGPoint(
-          x:
-            parentCenter.x
-            + (finalCenter.x - parentCenter.x)
-              * branchGrowth,
-          y:
-            parentCenter.y
-            + (finalCenter.y - parentCenter.y)
-            * branchGrowth
-        )
-      )
-    }
-
-    return centers
-  }
-
-  private static func sourceCoverClusterGrowth(
-    at index: Int
-  ) -> Double {
-    if index < PoofSourceCoverLayout.rootGlyphCount {
-      sourceCoverClusterRootGrowth
-    } else if index < PoofSourceCoverLayout.baseGlyphCount {
-      sourceCoverClusterChildGrowth
-    } else if index
-      < PoofSourceCoverLayout.baseGlyphCount
-      + PoofSourceCoverLayout.repairGlyphCount
-    {
-      sourceCoverClusterRepairGrowth
-    } else {
-      sourceCoverClusterFringeGrowth
-    }
-  }
-
-  private static func boundedSourceCoverGeometry(
-    for glyph: PoofSourceCoverGlyph,
-    in rect: CGRect
-  ) -> SourceCoverGeometry {
-    let center = CGPoint(
-      x: rect.midX + rect.width * glyph.x,
-      y: rect.midY + rect.height * glyph.y
-    )
-    let path = transformedPath(
-      contour: glyph.contour,
-      center: center,
-      width: rect.width * glyph.width,
-      height: rect.height * glyph.height,
-      rotation: glyph.rotation
-    )
-    let overhang =
-      PoofLayout.artSide(for: rect.size)
-      * sourceCoverMaximumOverhangRatio
-    let allowedBounds = rect.insetBy(dx: -overhang, dy: -overhang)
-    let bounds = path.boundingRect
-    var translationX = 0.0
-    var translationY = 0.0
-
-    if bounds.minX < allowedBounds.minX {
-      translationX = allowedBounds.minX - bounds.minX
-    }
-    if bounds.maxX + translationX > allowedBounds.maxX {
-      translationX += allowedBounds.maxX - bounds.maxX - translationX
-    }
-    if bounds.minY < allowedBounds.minY {
-      translationY = allowedBounds.minY - bounds.minY
-    }
-    if bounds.maxY + translationY > allowedBounds.maxY {
-      translationY += allowedBounds.maxY - bounds.maxY - translationY
-    }
-
-    guard translationX != 0 || translationY != 0 else {
-      return SourceCoverGeometry(path: path, center: center)
-    }
-
-    let translation = CGAffineTransform(
-      translationX: translationX,
-      y: translationY
-    )
-    return SourceCoverGeometry(
-      path: path.applying(translation),
-      center: center.applying(translation)
-    )
   }
 
   static func contourPath(
@@ -1386,12 +764,5 @@ struct PoofResolvedPalette: Sendable {
     case .dark:
       dark
     }
-  }
-
-  func fill(for blend: PoofGlyphBlend) -> Color {
-    fill(
-      for: blend.glyph.tone,
-      index: blend.paletteIndex
-    )
   }
 }

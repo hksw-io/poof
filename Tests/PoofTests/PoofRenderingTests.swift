@@ -10,42 +10,6 @@ private let allPoofStyles: [PoofStyle] = [
   .snap,
 ]
 
-private enum SourceCoverEdge: CaseIterable {
-  case top
-  case bottom
-  case left
-  case right
-
-  func point(
-    in rect: CGRect,
-    fraction: Double,
-    outwardDistance: Double
-  ) -> CGPoint {
-    switch self {
-    case .top:
-      CGPoint(
-        x: rect.minX + rect.width * fraction,
-        y: rect.minY - outwardDistance
-      )
-    case .bottom:
-      CGPoint(
-        x: rect.minX + rect.width * fraction,
-        y: rect.maxY + outwardDistance
-      )
-    case .left:
-      CGPoint(
-        x: rect.minX - outwardDistance,
-        y: rect.minY + rect.height * fraction
-      )
-    case .right:
-      CGPoint(
-        x: rect.maxX + outwardDistance,
-        y: rect.minY + rect.height * fraction
-      )
-    }
-  }
-}
-
 @MainActor
 @Suite("SwiftUI rendering")
 struct PoofRenderingTests {
@@ -108,508 +72,6 @@ struct PoofRenderingTests {
     }
   }
 
-  @Test("Progressive removal eats the source from the smoke outward")
-  func progressiveRemovalWaitsForCoverage() throws {
-    let progresses = [0.10, 0.30, 0.50, 0.70, 0.90]
-
-    for style in allPoofStyles {
-      let images = try #require(
-        contentRemovalSnapshots(
-          progresses: [0] + progresses,
-          style: style
-        )
-      )
-      let full = images[0]
-      let whole = Double(full.sourceBluePixelCount)
-
-      #expect(whole > 0)
-
-      // The source is consumed where the smoke has arrived rather than hidden
-      // behind it, so the opening poses take real bites out of it. Fragmenting
-      // into several islands is the intended look, not a regression.
-      let opening = Double(images[1].sourceBluePixelCount)
-      let dense = Double(images[2].sourceBluePixelCount)
-
-      #expect((0.40...0.95).contains(opening / whole))
-      #expect((0.005...0.60).contains(dense / whole))
-      #expect(dense < opening)
-
-      for image in images[3...5] {
-        #expect(image.statistics.alphaTotal == 0)
-      }
-
-      // Nothing eaten is ever handed back.
-      for (previous, current) in zip(images, images.dropFirst()) {
-        #expect(current.alphaExcessPixelCount(over: previous) <= 8)
-      }
-    }
-  }
-
-  @Test("Progressive smoke carries coverage forward and engulfs the source")
-  func progressiveCoverageEngulfsSource() throws {
-    for seed in 0..<UInt64(PoofSimulation.sourceCoverGeometryProfileCount) {
-      for size in [
-        CGSize(width: 84, height: 84),
-        CGSize(width: 132, height: 48),
-        CGSize(width: 48, height: 132),
-      ] {
-        let aspect = PoofSourceCoverAspect(size: size)
-        let frameSet = PoofSimulation.makeFrameSet(
-          configuration: PoofConfiguration(seed: seed),
-          coversSource: true,
-          sourceCoverAspect: aspect,
-          variationSeed: seed
-        )
-        let rect = CGRect(origin: .zero, size: size)
-        let elements = PoofArtwork.sourceCoverElements(
-          for: .puffs,
-          in: rect,
-          frameSet: frameSet
-        )
-        let descriptors = frameSet.sourceCoverGlyphs(for: aspect)
-        let adjustmentTolerance =
-          PoofLayout.artSide(for: size) * 1e-6
-        var adjustedCenterCount = 0
-
-        for (descriptor, element) in zip(descriptors, elements) {
-          let rawCenter = CGPoint(
-            x: rect.midX + rect.width * descriptor.x,
-            y: rect.midY + rect.height * descriptor.y
-          )
-
-          if hypot(
-            rawCenter.x - element.center.x,
-            rawCenter.y - element.center.y
-          ) > adjustmentTolerance {
-            adjustedCenterCount += 1
-          }
-        }
-        // A few outer puffs may meet the transparent overscan boundary while
-        // rounding a square source. The cap keeps that correction local.
-        #expect(
-          adjustedCenterCount <= 3,
-          "seed \(seed), \(size.width)×\(size.height), bounded \(adjustedCenterCount) centers"
-        )
-        let coverBounds = elements.reduce(CGRect.null) {
-          $0.union($1.path.boundingRect)
-        }
-        let maximumOverhang =
-          PoofLayout.artSide(for: size)
-          * PoofArtwork.sourceCoverMaximumOverhangRatio
-        let overhangTolerance =
-          PoofLayout.artSide(for: size) * 1e-6
-        let overhangs = [
-          rect.minX - coverBounds.minX,
-          rect.minY - coverBounds.minY,
-          coverBounds.maxX - rect.maxX,
-          coverBounds.maxY - rect.maxY,
-        ]
-        #expect(elements.count == PoofSourceCoverLayout.glyphCount)
-        #expect(
-          elements.count <= PoofArtwork.maximumRenderedElementCount
-        )
-        #expect(elements.allSatisfy { $0.path.isEmpty == false })
-        #expect(
-          PoofArtwork.renderedGlyphs(
-            for: .puffs,
-            occludesSource: false,
-            frameSet: frameSet
-          ).count == frameSet.glyphs(for: .puffs).count
-        )
-
-        if size.width == size.height {
-          #expect(
-            elements.allSatisfy {
-              $0.path.boundingRect.width < rect.width * 0.45
-                && $0.path.boundingRect.height < rect.height * 0.45
-            }
-          )
-        } else {
-          #expect(
-            elements.allSatisfy {
-              let bounds = $0.path.boundingRect
-              let aspectRatio = bounds.width / bounds.height
-              return aspectRatio > 0.65 && aspectRatio < 1.55
-            }
-          )
-          #expect(
-            elements.allSatisfy {
-              max(
-                $0.path.boundingRect.width,
-                $0.path.boundingRect.height
-              ) < min(rect.width, rect.height) * 0.80
-            }
-          )
-        }
-        #expect(
-          overhangs.allSatisfy {
-            $0 <= maximumOverhang + overhangTolerance
-          }
-            && (overhangs.max() ?? 0) >= 0.5,
-          "seed \(seed), \(size.width)×\(size.height), overhangs: \(overhangs)"
-        )
-
-        for pose in [PoofPose.wisps, .ringlets] {
-          #expect(
-            PoofArtwork.sourceCoverElements(
-              for: pose,
-              in: rect,
-              frameSet: frameSet
-            ).isEmpty
-          )
-        }
-        let cloudElements = PoofArtwork.sourceCoverElements(
-          for: .cloud,
-          in: rect,
-          frameSet: frameSet
-        )
-        let clusterElements = PoofArtwork.sourceCoverElements(
-          for: .clusters,
-          in: rect,
-          frameSet: frameSet
-        )
-        #expect(
-          cloudElements.count == PoofSourceCoverLayout.cloudGlyphCount
-        )
-        #expect(
-          clusterElements.count
-            == PoofSourceCoverLayout.openingGlyphCount
-        )
-        #expect(
-          PoofArtwork.renderedGlyphs(
-            for: .cloud,
-            occludesSource: true,
-            frameSet: frameSet
-          ).isEmpty
-        )
-        #expect(
-          PoofArtwork.renderedGlyphs(
-            for: .clusters,
-            occludesSource: true,
-            frameSet: frameSet
-          ).isEmpty
-        )
-        #expect(
-          PoofArtwork.renderedGlyphs(
-            for: .puffs,
-            occludesSource: true,
-            frameSet: frameSet
-          ).isEmpty
-        )
-      }
-    }
-  }
-
-  @Test("Painted dense-pose paths cover the source without a catchall")
-  func sourceCoverPathsCoverSource() throws {
-    for seed in 0..<UInt64(PoofSimulation.sourceCoverGeometryProfileCount) {
-      for size in [
-        CGSize(width: 84, height: 84),
-        CGSize(width: 132, height: 48),
-        CGSize(width: 48, height: 132),
-      ] {
-        let aspect = PoofSourceCoverAspect(size: size)
-        let frameSet = PoofSimulation.makeFrameSet(
-          configuration: PoofConfiguration(seed: seed),
-          coversSource: true,
-          sourceCoverAspect: aspect,
-          variationSeed: seed
-        )
-        let rect = CGRect(origin: .zero, size: size)
-        let elements = PoofArtwork.sourceCoverElements(
-          for: .puffs,
-          in: rect,
-          frameSet: frameSet
-        )
-        let fillStrokeStyle = StrokeStyle(
-          lineWidth: PoofArtwork.sourceCoverFillStrokeWidth(
-            artSide: PoofLayout.artSide(for: size)
-          ),
-          lineCap: .round,
-          lineJoin: .round
-        )
-        let paintedPaths = elements.flatMap {
-          [
-            $0.path,
-            $0.path.strokedPath(fillStrokeStyle),
-          ]
-        }
-
-        var uncoveredPoint: CGPoint?
-        var y = rect.minY + 2.5
-
-        while y < rect.maxY - 2, uncoveredPoint == nil {
-          var x = rect.minX + 2.5
-
-          while x < rect.maxX - 2 {
-            let point = CGPoint(x: x, y: y)
-
-            if !paintedPaths.contains(where: {
-              $0.contains(point, eoFill: false)
-            }) {
-              uncoveredPoint = point
-              break
-            }
-
-            x += 1
-          }
-
-          y += 1
-        }
-
-        #expect(
-          uncoveredPoint == nil,
-          "seed \(seed), \(size.width)×\(size.height), gap: \(String(describing: uncoveredPoint))"
-        )
-      }
-    }
-  }
-
-  @Test("Source-cover silhouettes are seeded and ragged")
-  func sourceCoverSilhouettesAreSeededAndRagged() throws {
-    let rect = CGRect(x: 0, y: 0, width: 84, height: 84)
-    let maximumDepth = PoofLayout.artSide(for: rect.size) * 0.14
-    var signatures = Set<[Int]>()
-
-    for seed in 0..<UInt64(PoofSimulation.sourceCoverGeometryProfileCount) {
-      let frameSet = PoofSimulation.makeFrameSet(
-        configuration: PoofConfiguration(seed: seed),
-        coversSource: true,
-        sourceCoverAspect: .square,
-        variationSeed: seed
-      )
-      let path = combinedPath(
-        for: PoofArtwork.sourceCoverElements(
-          for: .puffs,
-          in: rect,
-          frameSet: frameSet
-        )
-      )
-      let profiles = SourceCoverEdge.allCases.map {
-        sourceCoverDepthProfile(
-          for: $0,
-          path: path,
-          rect: rect,
-          maximumDepth: maximumDepth
-        )
-      }
-
-      for (edge, profile) in zip(SourceCoverEdge.allCases, profiles) {
-        let minimum = try #require(profile.min())
-        let maximum = try #require(profile.max())
-        let mean = profile.reduce(0, +) / Double(profile.count)
-        let variance =
-          profile.reduce(0) {
-            $0 + ($1 - mean) * ($1 - mean)
-          } / Double(profile.count)
-        let bucketCount = Set(
-          profile.map { Int(($0 / 0.5).rounded()) }
-        ).count
-
-        #expect(
-          maximum - minimum >= 1.5,
-          "seed \(seed), \(edge): \(minimum)...\(maximum)"
-        )
-        #expect(
-          variance.squareRoot() >= 0.4,
-          "seed \(seed), \(edge), deviation: \(variance.squareRoot())"
-        )
-        #expect(
-          bucketCount >= 4,
-          "seed \(seed), \(edge), buckets: \(bucketCount)"
-        )
-      }
-
-      #expect(
-        opposingProfileDifference(profiles[0], profiles[1]) >= 0.4,
-        "seed \(seed), top and bottom are too similar"
-      )
-      #expect(
-        opposingProfileDifference(profiles[2], profiles[3]) >= 0.4,
-        "seed \(seed), left and right are too similar"
-      )
-
-      signatures.insert(
-        profiles.flatMap { profile in
-          profile.map { Int(($0 / 0.25).rounded()) }
-        }
-      )
-    }
-
-    #expect(signatures.count == PoofSimulation.sourceCoverGeometryProfileCount)
-  }
-
-  @Test("Cover descriptors appear in three deliberate stages")
-  func sourceCoverDescriptorsAreStaged() {
-    let cases:
-      [(
-        aspect: PoofSourceCoverAspect,
-        size: CGSize
-      )] = [
-        (.square, CGSize(width: 84, height: 84)),
-        (.wide, CGSize(width: 132, height: 48)),
-        (.tall, CGSize(width: 48, height: 132)),
-      ]
-
-    for seed in 0..<UInt64(PoofSimulation.sourceCoverGeometryProfileCount) {
-      for item in cases {
-        let frameSet = PoofSimulation.makeFrameSet(
-          configuration: PoofConfiguration(seed: seed),
-          coversSource: true,
-          sourceCoverAspect: item.aspect,
-          variationSeed: seed
-        )
-        let rect = CGRect(origin: .zero, size: item.size)
-
-        #expect(
-          frameSet.sourceCoverGlyphs(for: item.aspect).count
-            == PoofSourceCoverLayout.glyphCount
-        )
-
-        let cloudElements = PoofArtwork.sourceCoverElements(
-          for: .cloud,
-          in: rect,
-          frameSet: frameSet
-        )
-        let clusterElements = PoofArtwork.sourceCoverElements(
-          for: .clusters,
-          in: rect,
-          frameSet: frameSet
-        )
-        let puffElements = PoofArtwork.sourceCoverElements(
-          for: .puffs,
-          in: rect,
-          frameSet: frameSet
-        )
-
-        #expect(
-          cloudElements.count == PoofSourceCoverLayout.cloudGlyphCount
-        )
-        #expect(
-          clusterElements.count
-            == PoofSourceCoverLayout.openingGlyphCount
-        )
-        #expect(puffElements.count == PoofSourceCoverLayout.glyphCount)
-        #expect(
-          (cloudElements + clusterElements + puffElements).allSatisfy {
-            !$0.path.boundingRect.isEmpty
-          }
-        )
-        #expect(
-          clusterElements.prefix(PoofSourceCoverLayout.rootGlyphCount)
-            .allSatisfy {
-              $0.scale == PoofArtwork.sourceCoverClusterRootGrowth
-            }
-        )
-        #expect(
-          clusterElements
-            .dropFirst(PoofSourceCoverLayout.rootGlyphCount)
-            .prefix(
-              PoofSourceCoverLayout.baseGlyphCount
-                - PoofSourceCoverLayout.rootGlyphCount
-            )
-            .allSatisfy {
-              $0.scale == PoofArtwork.sourceCoverClusterChildGrowth
-            }
-        )
-        let repairEndIndex =
-          PoofSourceCoverLayout.baseGlyphCount
-          + PoofSourceCoverLayout.repairGlyphCount
-        #expect(
-          clusterElements
-            .dropFirst(PoofSourceCoverLayout.baseGlyphCount)
-            .prefix(PoofSourceCoverLayout.repairGlyphCount)
-            .allSatisfy {
-              $0.scale == PoofArtwork.sourceCoverClusterRepairGrowth
-            }
-        )
-        #expect(
-          clusterElements
-            .dropFirst(repairEndIndex)
-            .allSatisfy {
-              $0.scale == PoofArtwork.sourceCoverClusterFringeGrowth
-            }
-        )
-        #expect(puffElements.allSatisfy { $0.scale == 1 })
-
-        let cloudPath = combinedPath(for: cloudElements)
-        let clusterPath = combinedPath(for: clusterElements)
-        let cloudEdgeCoverage = sourceEdgeCoverageFractions(
-          of: cloudPath,
-          in: rect
-        )
-        let clusterEdgeCoverage = sourceEdgeCoverageFractions(
-          of: clusterPath,
-          in: rect
-        )
-
-        #expect(
-          cloudEdgeCoverage.max() ?? 1 < 0.55,
-          "seed \(seed), \(item.aspect), cloud edges: \(cloudEdgeCoverage)"
-        )
-        #expect(
-          clusterEdgeCoverage.min() ?? 1 < 0.85,
-          "seed \(seed), \(item.aspect), cluster edges: \(clusterEdgeCoverage)"
-        )
-      }
-    }
-  }
-
-  @Test("Every seeded growth profile keeps each puff attached")
-  func sourceCoverLineageIsContinuousAcrossAllProfiles() {
-    let cases:
-      [(
-        aspect: PoofSourceCoverAspect,
-        size: CGSize
-      )] = [
-        (.square, CGSize(width: 84, height: 84)),
-        (.wide, CGSize(width: 132, height: 48)),
-        (.tall, CGSize(width: 48, height: 132)),
-      ]
-
-    for seed in 0..<UInt64(PoofSimulation.sourceCoverGeometryProfileCount) {
-      for item in cases {
-        let frameSet = PoofSimulation.makeFrameSet(
-          configuration: PoofConfiguration(seed: seed),
-          coversSource: true,
-          sourceCoverAspect: item.aspect,
-          variationSeed: seed
-        )
-        let rect = CGRect(origin: .zero, size: item.size)
-        let descriptors = frameSet.sourceCoverGlyphs(for: item.aspect)
-        let clusters = PoofArtwork.sourceCoverElements(
-          for: .clusters,
-          in: rect,
-          frameSet: frameSet
-        )
-        let puffs = PoofArtwork.sourceCoverElements(
-          for: .puffs,
-          in: rect,
-          frameSet: frameSet
-        )
-
-        for index in clusters.indices {
-          #expect(
-            pathsOverlapAlongCenterLine(clusters[index], puffs[index]),
-            "seed \(seed), \(item.aspect), puff \(index) appears remotely"
-          )
-
-          guard let parentIndex = descriptors[index].lineageParentIndex else {
-            continue
-          }
-
-          #expect(
-            pathsOverlapAlongCenterLine(
-              clusters[index],
-              clusters[parentIndex]
-            ),
-            "seed \(seed), \(item.aspect), child \(index) misses parent \(parentIndex)"
-          )
-        }
-      }
-    }
-  }
-
   @Test("The progressive cover expands evenly without replacing puffs")
   func progressiveCoverExpandsEvenly() throws {
     let renderScale = 3.0
@@ -669,66 +131,6 @@ struct PoofRenderingTests {
     }
   }
 
-  @Test("Progressive frame two is visibly smaller than dense puffs")
-  func progressiveSecondPoseIsCompact() throws {
-    for style in allPoofStyles {
-      let clusters = try #require(
-        progressiveSmokeSnapshot(
-          progress: 0.30,
-          style: style,
-          renderScale: 2
-        )
-      )
-      let puffs = try #require(
-        progressiveSmokeSnapshot(
-          progress: 0.50,
-          style: style,
-          renderScale: 2
-        )
-      )
-      let clusterBounds = try #require(clusters.statistics.bounds)
-      let puffBounds = try #require(puffs.statistics.bounds)
-
-      // The poses contract at frame two and expand to the dense frame.
-      #expect(clusterBounds.area * 10 < puffBounds.area * 9)
-      #expect(
-        clusters.statistics.alphaTotal * 10
-          < puffs.statistics.alphaTotal * 9
-      )
-    }
-  }
-
-  @Test("Progressive source-mask frames are hard held")
-  func progressiveRemovalHoldsFrames() throws {
-    let intervals: [(Double, Double)] = [
-      (0.01, 0.19),
-      (0.21, 0.39),
-      (0.41, 0.59),
-      (0.61, 0.79),
-      (0.81, 0.99),
-    ]
-
-    for style in allPoofStyles {
-      let images = try #require(
-        contentRemovalSnapshots(
-          progresses: intervals.flatMap { [$0.0, $0.1] },
-          style: style
-        )
-      )
-
-      for (index, _) in intervals.enumerated() {
-        let beginning = images[index * 2]
-        let end = images[index * 2 + 1]
-
-        // ImageRenderer may rasterize identical offscreen compositor cells
-        // with slightly different edge coverage. Compare the rendered masks
-        // within the same tolerance used for the smoke pose holds.
-        #expect(beginning.normalizedDifference(from: end) < 0.01)
-        #expect(beginning.statistics.bounds == end.statistics.bounds)
-      }
-    }
-  }
-
   @Test("Progressive smoke consumes a chromatic source in coherent stages")
   func progressiveSmokeConsumesSource() throws {
     let progresses = [0.10, 0.30, 0.50, 0.70, 0.90]
@@ -778,61 +180,6 @@ struct PoofRenderingTests {
     }
   }
 
-  @Test("The engulfing pose fully obscures every tested source surface")
-  func progressivePuffsFullyObscureSource() throws {
-    let sourceColors = [
-      Color(.sRGB, red: 0.04, green: 0.24, blue: 1),
-      Color(.sRGB, red: 1, green: 0.04, blue: 0.08),
-    ]
-
-    for style in allPoofStyles {
-      for size in [
-        CGSize(width: 84, height: 84),
-        CGSize(width: 132, height: 48),
-        CGSize(width: 48, height: 132),
-      ] {
-        for variationSeed in [
-          UInt64(0),
-          1,
-          31,
-          63,
-          0x504F_4F46,
-        ] {
-          let blue = try #require(
-            progressiveTransitionSnapshots(
-              progresses: [0.50],
-              style: style,
-              width: size.width,
-              height: size.height,
-              renderScale: 3,
-              variationSeed: variationSeed,
-              sourceColor: sourceColors[0]
-            )?.first
-          )
-          let red = try #require(
-            progressiveTransitionSnapshots(
-              progresses: [0.50],
-              style: style,
-              width: size.width,
-              height: size.height,
-              renderScale: 3,
-              variationSeed: variationSeed,
-              sourceColor: sourceColors[1]
-            )?.first
-          )
-
-          #expect(
-            blue.maximumColorDifference(from: red) <= 1,
-            """
-            \(style), \(size.width)×\(size.height), seed \(variationSeed), \
-            exposed: \(blue.colorDifferencePixelCount(from: red))
-            """
-          )
-        }
-      }
-    }
-  }
-
   @Test("Smoke never exposes source pixels covered by an earlier pose")
   func progressiveCoverageNeverRegresses() throws {
     let sourceColors = [
@@ -870,179 +217,6 @@ struct PoofRenderingTests {
           "\(style), pose index \(index)"
         )
       }
-    }
-  }
-
-  @Test("Progressive source-mask endpoints and accessibility are stable")
-  func progressiveRemovalEndpointsAndAccessibility() throws {
-    let endpoints = try #require(
-      contentRemovalSnapshots(progresses: [0, 1])
-    )
-    let reducedFrames = try #require(
-      contentRemovalSnapshots(
-        progresses: [0, 0.50],
-        reducesMotion: true
-      )
-    )
-    let waitingFrames = try #require(
-      contentRemovalSnapshots(
-        progresses: [0, 0.50],
-        variationSeed: nil
-      )
-    )
-    let first = endpoints[0]
-    let last = endpoints[1]
-    let reduced = reducedFrames[1]
-    let waiting = waitingFrames[1]
-    let frameSet = PoofSimulation.makeFrameSet(
-      configuration: PoofConfiguration(seed: 0x504F_4F46),
-      coversSource: true,
-      sourceCoverAspect: .square,
-      variationSeed: 0x504F_4F46
-    )
-    let erosion = PoofSourceErosion.stepped(
-      size: CGSize(width: 84, height: 84),
-      frameSet: frameSet
-    )
-    let firstPath = PoofSourceMask(
-      progress: 0,
-      erosion: erosion
-    ).path(in: CGRect(x: 0, y: 0, width: 84, height: 84))
-    let lastPath = PoofSourceMask(
-      progress: 1,
-      erosion: erosion
-    ).path(in: CGRect(x: 0, y: 0, width: 84, height: 84))
-
-    #expect(firstPath.contains(CGPoint(x: 42, y: 42)))
-    #expect(first.statistics.alphaTotal > 0)
-    #expect(waiting.pixels == first.pixels)
-    #expect(last.statistics.alphaTotal == 0)
-    #expect(lastPath.isEmpty)
-    let reducedAlphaRatio =
-      Double(reduced.statistics.alphaTotal)
-      / Double(first.statistics.alphaTotal)
-    #expect(abs(reducedAlphaRatio - 0.5) < 0.02)
-  }
-
-  @Test("Source masks match across appearance and display scale")
-  func surfaceMasksAreAppearanceIndependent() throws {
-    for style in allPoofStyles {
-      let lightFrames = try #require(
-        contentRemovalSnapshots(
-          progresses: [0, 0.50],
-          style: style,
-          colorScheme: .light
-        )
-      )
-      let darkFrames = try #require(
-        contentRemovalSnapshots(
-          progresses: [0, 0.50],
-          style: style,
-          colorScheme: .dark
-        )
-      )
-      let threeXFrames = try #require(
-        contentRemovalSnapshots(
-          progresses: [0, 0.50],
-          style: style,
-          colorScheme: .dark,
-          renderScale: 3
-        )
-      )
-      let expandedFieldFrames = try #require(
-        contentRemovalSnapshots(
-          progresses: [0, 0.50],
-          style: style,
-          fieldScale: 3
-        )
-      )
-      let light = lightFrames[1]
-      let dark = darkFrames[1]
-      let threeX = threeXFrames[1]
-      let expandedField = expandedFieldFrames[1]
-      let lightRetention =
-        Double(light.statistics.alphaTotal)
-        / Double(light.width * light.height * Int(UInt8.max))
-      let threeXRetention =
-        Double(threeX.statistics.alphaTotal)
-        / Double(threeX.width * threeX.height * Int(UInt8.max))
-
-      #expect(light.pixels == dark.pixels)
-      #expect(light.pixels == expandedField.pixels)
-      #expect(abs(lightRetention - threeXRetention) < 0.02)
-    }
-  }
-
-  @Test("Progressive erosion repeats for a seed and varies between seeds")
-  func progressiveRemovalSeedRepeatability() throws {
-    let size = CGSize(width: 84, height: 84)
-    let rect = CGRect(origin: .zero, size: size)
-    let progresses = [0.10, 0.30]
-
-    func erosion(
-      style: PoofStyle,
-      seed: UInt64
-    ) throws -> PoofSourceErosion {
-      try #require(
-        PoofSourceErosion.stepped(
-          size: size,
-          frameSet: PoofSimulation.makeFrameSet(
-            configuration: PoofConfiguration(seed: seed),
-            style: style,
-            coversSource: true,
-            sourceCoverAspect: .square,
-            variationSeed: seed
-          )
-        )
-      )
-    }
-
-    func eatenArea(_ erosion: PoofSourceErosion, at progress: Double) -> Int {
-      let path = erosion.path(for: progress, in: rect)
-      var count = 0
-
-      for row in stride(from: 0.5, to: size.height, by: 1) {
-        for column in stride(from: 0.5, to: size.width, by: 1) {
-          if !path.contains(CGPoint(x: column, y: row)) {
-            count += 1
-          }
-        }
-      }
-
-      return count
-    }
-
-    for style in allPoofStyles {
-      let first = try erosion(style: style, seed: 0x1111)
-      let repeated = try erosion(style: style, seed: 0x1111)
-      let varied = try erosion(style: style, seed: 0x2222)
-      var differs = false
-
-      for progress in progresses {
-        #expect(
-          first.path(for: progress, in: rect)
-            == repeated.path(for: progress, in: rect)
-        )
-
-        if first.path(for: progress, in: rect)
-          != varied.path(for: progress, in: rect)
-        {
-          differs = true
-        }
-
-        // The mask follows seeded smoke now, so it is not seed-independent.
-        // What has to hold is that every seed eats at a comparable rate.
-        let firstArea = Double(eatenArea(first, at: progress))
-        let variedArea = Double(eatenArea(varied, at: progress))
-
-        #expect(firstArea > 0)
-        #expect(
-          abs(firstArea - variedArea) <= firstArea * 0.35,
-          "\(style) at \(progress): \(firstArea) vs \(variedArea)"
-        )
-      }
-
-      #expect(differs, "\(style): every seed ate exactly the same shape")
     }
   }
 
@@ -1098,18 +272,11 @@ struct PoofRenderingTests {
 
   @Test("Resting content keeps what falls outside its bounds")
   func progressiveRemovalKeepsRestingContentUnclipped() throws {
-    // SwiftUI evaluates a transition's body in the identity phase, so a mask
-    // installed whenever removal is progressive clips every view that merely
-    // carries the transition, for as long as it is on screen. Shadows, glows,
-    // and overflowing decoration all disappear.
+    // SwiftUI evaluates a transition's body in the identity phase, so anything
+    // that clips the source clips every view that merely carries the
+    // transition: its shadow, its glow, and whatever else it draws outside.
     let cellSide = 200.0
     let sourceSide = 84.0
-    let frameSet = PoofSimulation.makeFrameSet(
-      configuration: PoofConfiguration(seed: 0x504F_4F46),
-      coversSource: true,
-      sourceCoverAspect: .square,
-      variationSeed: 0x504F_4F46
-    )
 
     func overflowAlpha(atProgress progress: Double) throws -> UInt64 {
       let content = Color.blue
@@ -1121,11 +288,16 @@ struct PoofRenderingTests {
             .offset(x: 82)
         }
         .modifier(
-          PoofContentRemovalModifier(
+          PoofProgressModifier(
             progress: progress,
+            style: .classic,
             contentRemoval: .progressive,
+            configuration: .standard,
+            seed: 1,
+            palette: PoofResolvedPalette(contrast: .standard),
             reducesMotion: false,
-            frameSet: frameSet
+            reducesTransparency: true,
+            isRemoving: progress > 0
           )
         )
         .frame(width: cellSide, height: cellSide)
@@ -1138,8 +310,8 @@ struct PoofRenderingTests {
 
       let image = try #require(renderer.cgImage)
       let snapshot = PixelSnapshot(image: image)
-      // Everything to the right of the source's own bounds.
-      let firstColumn = Int((cellSide + sourceSide) / 2) + 1
+      // To the right of the source's bounds and of any smoke around them.
+      let firstColumn = Int((cellSide + sourceSide) / 2) + 30
       var total: UInt64 = 0
 
       for row in 0..<snapshot.height {
@@ -1153,9 +325,13 @@ struct PoofRenderingTests {
       return total
     }
 
-    #expect(try overflowAlpha(atProgress: 0) > 0)
-    // Once removal begins the mask is the point, so the overflow goes.
-    #expect(try overflowAlpha(atProgress: 0.01) == 0)
+    let resting = try overflowAlpha(atProgress: 0)
+
+    #expect(resting > 0)
+    // It leaves with the source, not a pose ahead of it.
+    #expect(try overflowAlpha(atProgress: 0.10) == resting)
+    #expect(try overflowAlpha(atProgress: 0.30) == resting)
+    #expect(try overflowAlpha(atProgress: 0.50) == 0)
   }
 
   @Test("Progressive breakup carries on at the covered scale")
@@ -1406,8 +582,6 @@ struct PoofRenderingTests {
 
     #expect(randomSeedCalls == 1)
     #expect(frameSet.style == .snap)
-    #expect(frameSet.coversSource == false)
-    #expect(frameSet.sourceCoverGlyphs(for: .square).isEmpty)
     for pose in PoofPose.allCases {
       #expect(frameSet.glyphs(for: pose) == expected.glyphs(for: pose))
     }
@@ -1425,34 +599,12 @@ struct PoofRenderingTests {
     )
 
     #expect(randomSeedCalls == 1)
-    #expect(seededFrameSet.coversSource == false)
     for pose in PoofPose.allCases {
       #expect(
         seededFrameSet.glyphs(for: pose)
           == seededExpected.glyphs(for: pose)
       )
     }
-
-    let coveredFrameSet = PoofPlayback.makeFrameSet(
-      for: seededConfiguration,
-      coversSource: true,
-      sourceCoverAspect: .wide
-    )
-
-    #expect(coveredFrameSet.coversSource)
-    #expect(coveredFrameSet.sourceCoverAspect == .wide)
-    #expect(
-      coveredFrameSet.sourceCoverGlyphs(for: .wide).count
-        == PoofSourceCoverLayout.glyphCount
-    )
-    #expect(
-      coveredFrameSet.sourceCoverGlyphs(for: .square)
-        == coveredFrameSet.sourceCoverGlyphs(for: .wide)
-    )
-    #expect(
-      coveredFrameSet.sourceCoverGlyphs(for: .tall)
-        == coveredFrameSet.sourceCoverGlyphs(for: .wide)
-    )
   }
 
   @Test("Reduce Motion removes spatial drawing")
@@ -1913,115 +1065,6 @@ struct PoofRenderingTests {
     #expect(sourceCounts[5] == 0)
   }
 
-  private func sourceCoverDepthProfile(
-    for edge: SourceCoverEdge,
-    path: Path,
-    rect: CGRect,
-    maximumDepth: Double
-  ) -> [Double] {
-    let sampleCount = 41
-    let step = 0.125
-
-    return (0..<sampleCount).map { sample in
-      let fraction =
-        0.08 + 0.84 * Double(sample) / Double(sampleCount - 1)
-      var farthest = 0.0
-      var distance = 0.0
-
-      while distance <= maximumDepth {
-        if path.contains(
-          edge.point(
-            in: rect,
-            fraction: fraction,
-            outwardDistance: distance
-          ),
-          eoFill: false
-        ) {
-          farthest = distance
-        }
-        distance += step
-      }
-
-      return farthest
-    }
-  }
-
-  private func combinedPath(
-    for elements: [PoofArtwork.SourceCoverElement]
-  ) -> Path {
-    var path = Path()
-
-    for element in elements {
-      path.addPath(element.path)
-    }
-
-    return path
-  }
-
-  private func sourceEdgeCoverageFractions(
-    of path: Path,
-    in rect: CGRect
-  ) -> [Double] {
-    let sampleCount = 41
-
-    return SourceCoverEdge.allCases.map { edge in
-      let coveredCount = (0..<sampleCount).count { sample in
-        let fraction =
-          0.05
-          + 0.90 * Double(sample) / Double(sampleCount - 1)
-        return path.contains(
-          edge.point(
-            in: rect,
-            fraction: fraction,
-            outwardDistance: 0
-          )
-        )
-      }
-
-      return Double(coveredCount) / Double(sampleCount)
-    }
-  }
-
-  private func pointDistance(
-    _ first: CGPoint,
-    _ second: CGPoint
-  ) -> Double {
-    hypot(first.x - second.x, first.y - second.y)
-  }
-
-  private func pathsOverlapAlongCenterLine(
-    _ first: PoofArtwork.SourceCoverElement,
-    _ second: PoofArtwork.SourceCoverElement
-  ) -> Bool {
-    let distance = pointDistance(first.center, second.center)
-    let segmentCount = max(Int(ceil(distance / 0.25)), 1)
-
-    return (0...segmentCount).contains { segment in
-      let progress = Double(segment) / Double(segmentCount)
-      let point = CGPoint(
-        x: first.center.x + (second.center.x - first.center.x) * progress,
-        y: first.center.y + (second.center.y - first.center.y) * progress
-      )
-      return first.path.contains(point) && second.path.contains(point)
-    }
-  }
-
-  private func opposingProfileDifference(
-    _ first: [Double],
-    _ second: [Double]
-  ) -> Double {
-    let forward =
-      zip(first, second).reduce(0) {
-        $0 + abs($1.0 - $1.1)
-      } / Double(first.count)
-    let reversed =
-      zip(first, second.reversed()).reduce(0) {
-        $0 + abs($1.0 - $1.1)
-      } / Double(first.count)
-
-    return min(forward, reversed)
-  }
-
   private func snapshot(
     progress: Double,
     style: PoofStyle = .classic,
@@ -2058,8 +1101,7 @@ struct PoofRenderingTests {
           style: style,
           variationSeed: seed
         )
-      },
-      occludesSource: false
+      }
     )
     .environment(\.colorScheme, colorScheme)
     .frame(width: width, height: height)
@@ -2081,96 +1123,14 @@ struct PoofRenderingTests {
     variationSeed: UInt64 = 0x504F_4F46,
     sourceSize: CGSize = CGSize(width: 84, height: 84)
   ) -> PixelSnapshot? {
-    let artSide = PoofLayout.artSide(for: sourceSize)
-    let padding = artSide * 0.16
-    let canvasSize = CGSize(
-      width: sourceSize.width + padding * 2,
-      height: sourceSize.height + padding * 2
-    )
-    let configuration = PoofConfiguration(seed: variationSeed)
-    let frameSet = PoofSimulation.makeFrameSet(
-      configuration: configuration,
-      style: style,
-      coversSource: true,
-      sourceCoverAspect: PoofSourceCoverAspect(size: sourceSize),
-      variationSeed: variationSeed
-    )
-    let content = PoofCanvas(
+    smokeSnapshot(
       progress: progress,
-      palette: PoofResolvedPalette(
-        contrast: .standard
-      ),
-      reducesMotion: false,
-      reducesTransparency: true,
-      artScale: configuration.fieldScale,
-      frameSet: frameSet,
-      occludesSource: true,
-      referenceArtSide: artSide,
-      sourceSize: sourceSize
-    )
-    .frame(width: canvasSize.width, height: canvasSize.height)
-    let renderer = ImageRenderer(content: content)
-    renderer.proposedSize = ProposedViewSize(canvasSize)
-    renderer.scale = renderScale
-
-    guard let image = renderer.cgImage else {
-      return nil
-    }
-
-    return PixelSnapshot(image: image)
-  }
-
-  private func contentRemovalSnapshots(
-    progresses: [Double],
-    style: PoofStyle = .classic,
-    colorScheme: ColorScheme = .light,
-    reducesMotion: Bool = false,
-    width: Double = 84,
-    height: Double = 84,
-    renderScale: Double = 1,
-    fieldScale: Double = PoofConfiguration.standard.fieldScale,
-    variationSeed: UInt64? = 0x504F_4F46
-  ) -> [PixelSnapshot]? {
-    guard progresses.isEmpty == false else {
-      return []
-    }
-
-    let content = ContentRemovalStrip(
-      progresses: progresses,
+      size: sourceSize,
+      seed: variationSeed,
       style: style,
-      reducesMotion: reducesMotion,
-      width: width,
-      height: height,
-      fieldScale: fieldScale,
-      variationSeed: variationSeed
+      reducesTransparency: true,
+      renderScale: renderScale
     )
-    .environment(\.colorScheme, colorScheme)
-    let renderer = ImageRenderer(content: content)
-    renderer.proposedSize = ProposedViewSize(
-      width: width * Double(progresses.count),
-      height: height
-    )
-    renderer.scale = renderScale
-
-    guard
-      let image = renderer.cgImage,
-      image.width.isMultiple(of: progresses.count)
-    else {
-      return nil
-    }
-
-    let cellWidth = image.width / progresses.count
-
-    return progresses.indices.compactMap { index in
-      image.cropping(
-        to: CGRect(
-          x: index * cellWidth,
-          y: 0,
-          width: cellWidth,
-          height: image.height
-        )
-      ).map(PixelSnapshot.init)
-    }
   }
 
   private func progressiveTransitionSnapshots(
@@ -2234,64 +1194,6 @@ struct PoofRenderingTests {
   }
 }
 
-private struct ContentRemovalStrip: View {
-  let progresses: [Double]
-  let style: PoofStyle
-  let reducesMotion: Bool
-  let width: Double
-  let height: Double
-  let fieldScale: Double
-  let variationSeed: UInt64?
-
-  var body: some View {
-    let configuration = PoofConfiguration(
-      fieldScale: fieldScale,
-      seed: variationSeed
-    )
-    let frameSet = variationSeed.map { seed in
-      PoofSimulation.makeFrameSet(
-        configuration: configuration,
-        style: style,
-        coversSource: true,
-        sourceCoverAspect: PoofSourceCoverAspect(
-          size: CGSize(width: width, height: height)
-        ),
-        variationSeed: seed
-      )
-    }
-
-    HStack(spacing: 0) {
-      ForEach(Array(progresses.enumerated()), id: \.offset) {
-        _, progress in
-        Rectangle()
-          .fill(
-            Color(
-              .sRGB,
-              red: 0.12,
-              green: 0.42,
-              blue: 0.92
-            )
-          )
-          .frame(width: width, height: height)
-          .modifier(
-            PoofContentRemovalModifier(
-              progress: progress,
-              contentRemoval: .progressive,
-              reducesMotion: reducesMotion,
-              frameSet: frameSet,
-              erosion: frameSet.flatMap {
-                PoofSourceErosion.stepped(
-                  size: CGSize(width: width, height: height),
-                  frameSet: $0
-                )
-              }
-            )
-          )
-      }
-    }
-  }
-}
-
 private struct ProgressiveTransitionStrip: View {
   let progresses: [Double]
   let style: PoofStyle
@@ -2303,17 +1205,6 @@ private struct ProgressiveTransitionStrip: View {
   let sourceColor: Color
 
   var body: some View {
-    let configuration = PoofConfiguration(seed: variationSeed)
-    let frameSet = PoofSimulation.makeFrameSet(
-      configuration: configuration,
-      style: style,
-      coversSource: true,
-      sourceCoverAspect: PoofSourceCoverAspect(
-        size: CGSize(width: width, height: height)
-      ),
-      variationSeed: variationSeed
-    )
-
     HStack(spacing: 0) {
       ForEach(Array(progresses.enumerated()), id: \.offset) {
         _, progress in
@@ -2321,46 +1212,18 @@ private struct ProgressiveTransitionStrip: View {
           .fill(sourceColor)
           .frame(width: width, height: height)
           .modifier(
-            PoofContentRemovalModifier(
+            PoofProgressModifier(
               progress: progress,
+              style: style,
               contentRemoval: .progressive,
+              configuration: PoofConfiguration(seed: variationSeed),
+              seed: variationSeed,
+              palette: PoofResolvedPalette(contrast: contrast),
               reducesMotion: false,
-              frameSet: frameSet,
-              erosion: PoofSourceErosion.stepped(
-                size: CGSize(width: width, height: height),
-                frameSet: frameSet
-              )
+              reducesTransparency: reducesTransparency,
+              isRemoving: progress > 0
             )
           )
-          .overlay {
-            GeometryReader { geometry in
-              let artSide = PoofLayout.artSide(for: geometry.size)
-              let canvasSize = PoofLayout.canvasSize(
-                for: geometry.size,
-                fieldScale: configuration.fieldScale,
-                coversSource: true
-              )
-
-              PoofCanvas(
-                progress: progress,
-                palette: PoofResolvedPalette(
-                  contrast: contrast
-                ),
-                reducesMotion: false,
-                reducesTransparency: reducesTransparency,
-                artScale: configuration.fieldScale,
-                frameSet: frameSet,
-                occludesSource: true,
-                referenceArtSide: artSide,
-                sourceSize: geometry.size
-              )
-              .frame(width: canvasSize.width, height: canvasSize.height)
-              .position(
-                x: geometry.size.width / 2,
-                y: geometry.size.height / 2
-              )
-            }
-          }
           .frame(width: width, height: height)
           .clipped()
       }
@@ -2428,7 +1291,7 @@ private struct AlphaMask {
   }
 }
 
-private struct PixelSnapshot {
+struct PixelSnapshot {
   let width: Int
   let height: Int
   let pixels: [UInt8]
@@ -2485,31 +1348,6 @@ private struct PixelSnapshot {
       / Double(pixels.count * Int(UInt8.max))
   }
 
-  func maximumColorDifference(from other: PixelSnapshot) -> Int {
-    guard pixels.count == other.pixels.count else {
-      return .max
-    }
-
-    return stride(from: 0, to: pixels.count, by: 4).reduce(0) {
-      maximum,
-      offset in
-      max(maximum, colorDifference(at: offset, from: other))
-    }
-  }
-
-  func colorDifferencePixelCount(
-    from other: PixelSnapshot,
-    tolerance: Int = 1
-  ) -> Int {
-    guard pixels.count == other.pixels.count else {
-      return .max
-    }
-
-    return stride(from: 0, to: pixels.count, by: 4).reduce(0) {
-      $0 + (colorDifference(at: $1, from: other) > tolerance ? 1 : 0)
-    }
-  }
-
   var chromaticPixelCount: Int {
     stride(from: 0, to: pixels.count, by: 4).reduce(0) {
       count,
@@ -2532,24 +1370,6 @@ private struct PixelSnapshot {
   var sourceBluePixelCount: Int {
     stride(from: 0, to: pixels.count, by: 4).reduce(0) {
       $0 + (isSourceBluePixel(at: $1) ? 1 : 0)
-    }
-  }
-
-  func alphaExcessPixelCount(
-    over previous: PixelSnapshot,
-    tolerance: UInt8 = 4
-  ) -> Int {
-    guard pixels.count == previous.pixels.count else {
-      return .max
-    }
-
-    return stride(from: 3, to: pixels.count, by: 4).reduce(0) {
-      count,
-      offset in
-      let excess =
-        Int(pixels[offset])
-        - Int(previous.pixels[offset])
-      return count + (excess > Int(tolerance) ? 1 : 0)
     }
   }
 
@@ -2747,7 +1567,7 @@ private struct PixelSnapshot {
   }
 }
 
-private struct LegacyMeasurement {
+struct LegacyMeasurement {
   let bounds: PixelBounds
   let normalizedAlphaMass: Double
   let normalizedCentroid: CGPoint
@@ -2885,12 +1705,12 @@ private struct LegacyReference {
   let dimensionTolerance: Int
 }
 
-private struct PixelSize {
+struct PixelSize {
   let width: Int
   let height: Int
 }
 
-private struct PixelStatistics {
+struct PixelStatistics {
   let alphaTotal: UInt64
   let lowAlphaPixelCount: Int
   let averageVisibleAlpha: Double
@@ -2957,7 +1777,7 @@ private struct PixelStatistics {
   }
 }
 
-private struct PixelBounds: Equatable {
+struct PixelBounds: Equatable {
   let minimumX: Int
   let minimumY: Int
   let maximumX: Int
