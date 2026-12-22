@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0 - 2026-12-22
+
+Poof was drawn for icons. It now looks right on a card, a photo, or a full row
+too, with the same five poses, the same shapes, and the same third of a second.
+
+- Progressive removal covers a view with round puffs at every size. A larger
+  view gets more of them instead of stretched ones, the clouds have shadows and
+  curl marks, and the wisps and ringlets fill the space they leave.
+- Immediate removal of a view larger than 160 points covers all of it, instead
+  of playing a small cloud in the middle.
+- Progressive removal keeps the disappearing view's identity. It used to be
+  rebuilt on the first frame, which dropped its state and reloaded its content.
+- Shadows, glows, and other overflow stay until the view itself goes, instead of
+  being clipped on the first frame.
+- Views that carry a progressive poof no longer prepare anything in advance.
+  Twenty resting cards used to take about 35 MB, and every step of a resize
+  solved the smoke again.
+
 ## 1.1.0 - 2026-08-08
 
 - Adds `View.poof(at:size:style:configuration:palette:trigger:)` for independent

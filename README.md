@@ -45,7 +45,7 @@ In Xcode, choose **File → Add Package Dependencies** and enter:
 https://github.com/hksw-io/poof.git
 ```
 
-Set the dependency rule to **Up to Next Major Version** from `1.1.0`.
+Set the dependency rule to **Up to Next Major Version** from `1.2.0`.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed between releases. Versions
 follow [Semantic Versioning](https://semver.org): a breaking change, marked
@@ -55,7 +55,7 @@ From the root of another Swift package, SwiftPM can add Poof and link its
 library product to a target:
 
 ```sh
-swift package add-dependency https://github.com/hksw-io/poof.git --from 1.1.0
+swift package add-dependency https://github.com/hksw-io/poof.git --from 1.2.0
 swift package add-target-dependency Poof YourTarget --package poof
 ```
 
@@ -67,7 +67,7 @@ For a package manifest, add the package and product dependency:
 dependencies: [
   .package(
     url: "https://github.com/hksw-io/poof.git",
-    from: "1.1.0"
+    from: "1.2.0"
   )
 ],
 targets: [
@@ -195,9 +195,13 @@ The default `.immediate` removal hides the source as playback begins. Use
 ```
 
 Progressive removal derives its cover from the source bounds, so the same API
-works with compact icons, circles, wide capsules, and irregular shapes. The
-smoke can cross the edge slightly to avoid tracing an obvious geometric
-outline.
+works with compact icons, circles, wide rows, whole cards, and irregular
+shapes. A larger view gets more puffs rather than bigger ones, which keeps the
+smoke looking like smoke. It can cross the edge slightly to avoid tracing an
+obvious geometric outline.
+
+Immediate removal plays the compact cloud up to 160 points. Above that it covers
+the whole view with the same smoke, without waiting for it to hide the source.
 
 ## Configuration
 
@@ -217,7 +221,7 @@ Pass a configuration to tune the breakup:
 
 | Setting | Default and range | Purpose |
 | --- | --- | --- |
-| `particleCount` | `28`, clamped to `12...64` | Glyph count in the dense breakup pose |
+| `particleCount` | `28`, clamped to `12...64` | Glyph count in the dense breakup pose, or how thick the later poses are when the smoke covers a view |
 | `spread` | `0.82`, clamped to `0.55...1.10` | Reach of the later breakup poses |
 | `fieldScale` | `2.10`, clamped to `1.50...3.00` | Transparent drawing room around the source view |
 | `seed` | `nil` | Optional repeatable variation |
@@ -328,8 +332,8 @@ the drawing field.
 ## Performance
 
 Poof seeds its glyphs once per playback and draws in one `Canvas`, with no
-timer, per-frame random work, or SwiftUI view per glyph. Progressive removal
-solves its mask off the main thread.
+timer, per-frame random work, or SwiftUI view per glyph. Nothing is prepared
+until a view is removed.
 
 ## Clean-room scope
 
